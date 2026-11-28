@@ -127,12 +127,35 @@ func writeScreenshot(t *testing.T, path string, root, focus tview.Primitive, w, 
 	}
 }
 
+// What the ANSI colours the TUI uses look like in the screenshots: a dark theme
+var screenshotPalette = map[tcell.Color]string{
+	tcell.ColorBlack:  "#0f1419",
+	tcell.ColorMaroon: "#f07178",
+	tcell.ColorGreen:  "#91d076",
+	tcell.ColorOlive:  "#e6c446",
+	tcell.ColorNavy:   "#59c2ff",
+	tcell.ColorTeal:   "#95e6cb",
+	tcell.ColorSilver: "#c5cdd9",
+	tcell.ColorGray:   "#8a96a3",
+}
+
 func svgColor(c tcell.Color, def string) string {
 	if c == tcell.ColorDefault || !c.Valid() {
 		return def
 	}
+	if hex, ok := screenshotPalette[c]; ok {
+		return hex
+	}
 	r, g, b := c.RGB()
 	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+}
+
+// faint is fg halfway to bg, as terminals draw faint text
+func faint(fg, bg string) string {
+	var f, b [3]int
+	fmt.Sscanf(fg, "#%02x%02x%02x", &f[0], &f[1], &f[2])
+	fmt.Sscanf(bg, "#%02x%02x%02x", &b[0], &b[1], &b[2])
+	return fmt.Sprintf("#%02x%02x%02x", (f[0]+b[0])/2, (f[1]+b[1])/2, (f[2]+b[2])/2)
 }
 
 // toSVG draws the cells as runs of text in a fixed grid, with a background rectangle where it isn't the terminal's
@@ -157,6 +180,9 @@ func toSVG(cells []tcell.SimCell, w, h int) string {
 			fg, bg := svgColor(fgc, termFg), svgColor(bgc, termBg)
 			if bg == "#000000" {
 				bg = termBg
+			}
+			if attr&tcell.AttrDim != 0 {
+				fg = faint(fg, bg)
 			}
 			if attr&tcell.AttrReverse != 0 {
 				fg, bg = bg, fg

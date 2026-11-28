@@ -12,20 +12,26 @@ import (
 	"github.com/rivo/tview"
 )
 
+// The colours are the terminal's own: its default foreground and background and the eight ANSI colours of its theme, so
+// the TUI reads on a light theme as on a dark one. Secondary text is faint, the selection is in reverse video
 var (
-	colorBg     = tcell.NewHexColor(0x0f1419)
-	colorFg     = tcell.NewHexColor(0xc5cdd9)
-	colorDim    = tcell.NewHexColor(0x8a96a3)
-	colorMuted  = tcell.NewHexColor(0x3e4752)
-	colorAccent = tcell.NewHexColor(0x59c2ff)
-	colorKey    = tcell.NewHexColor(0xffb454)
-	colorGreen  = tcell.NewHexColor(0x91d076)
-	colorYellow = tcell.NewHexColor(0xe6c446)
-	colorRed    = tcell.NewHexColor(0xf07178)
-	colorCyan   = tcell.NewHexColor(0x95e6cb)
-	colorSelBg  = tcell.NewHexColor(0x1f3a52)
-	colorLinkBg = tcell.NewHexColor(0x172634)
-	colorBorder = tcell.NewHexColor(0x2d3640)
+	colorFg     = tcell.ColorDefault
+	colorAccent = tcell.ColorNavy
+	colorKey    = tcell.ColorOlive
+	colorGreen  = tcell.ColorGreen
+	colorYellow = tcell.ColorOlive
+	colorRed    = tcell.ColorMaroon
+	colorCyan   = tcell.ColorTeal
+	// What a modal greys out behind it, and the rows not linked to the selection
+	colorMuted = tcell.ColorGray
+
+	styleFg       = tcell.StyleDefault
+	styleDim      = tcell.StyleDefault.Dim(true)
+	styleMuted    = tcell.StyleDefault.Foreground(colorMuted).Dim(true)
+	styleSelected = tcell.StyleDefault.Reverse(true)
+	// Input fields and buttons, and the button with the focus: form items only take a foreground and a background
+	styleField  = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(tcell.ColorSilver)
+	styleActive = tcell.StyleDefault.Foreground(tcell.ColorSilver).Background(colorAccent)
 )
 
 // What a secret or destination shows in its STATE column
@@ -49,18 +55,32 @@ const (
 	stateUnchanged = "unchanged"
 )
 
-func stateColor(state string) tcell.Color {
+func stateStyle(state string) tcell.Style {
 	switch state {
 	case stateFetched, stateStored, stateEdited:
-		return colorGreen
+		return styleFg.Foreground(colorGreen)
 	case stateFailed:
-		return colorRed
+		return styleFg.Foreground(colorRed)
 	case stateMissing, stateWaiting, stateWouldRun:
-		return colorYellow
+		return styleFg.Foreground(colorYellow)
 	case stateSet:
-		return colorCyan
+		return styleFg.Foreground(colorCyan)
 	}
-	return colorDim
+	return styleDim
+}
+
+// styleTag is the style tag that switches to style, for its foreground and attributes
+func styleTag(style tcell.Style) string {
+	fg, _, attr := style.Decompose()
+	color := "-"
+	if fg != tcell.ColorDefault {
+		color = fg.Name(true)
+	}
+	flags := "-"
+	if attr&tcell.AttrDim != 0 {
+		flags = "d"
+	}
+	return "[" + color + "::" + flags + "]"
 }
 
 // kind tells where the value of a source lives, which decides whether it can be edited
@@ -103,13 +123,14 @@ type tui struct {
 }
 
 func newTUI(app *tview.Application, config *Config) *tui {
-	tview.Styles.PrimitiveBackgroundColor = colorBg
-	tview.Styles.ContrastBackgroundColor = colorSelBg
-	tview.Styles.MoreContrastBackgroundColor = colorBorder
-	tview.Styles.BorderColor = colorBorder
+	tview.Styles.PrimitiveBackgroundColor = tcell.ColorDefault
+	tview.Styles.ContrastBackgroundColor = tcell.ColorSilver
+	tview.Styles.MoreContrastBackgroundColor = tcell.ColorSilver
+	tview.Styles.BorderColor = colorMuted
 	tview.Styles.TitleColor = colorAccent
 	tview.Styles.PrimaryTextColor = colorFg
 	tview.Styles.SecondaryTextColor = colorKey
+	tview.Styles.ContrastSecondaryTextColor = tcell.ColorBlack
 	tview.Borders.HorizontalFocus = tview.Borders.Horizontal
 	tview.Borders.VerticalFocus = tview.Borders.Vertical
 	tview.Borders.TopLeftFocus = tview.Borders.TopLeft
@@ -155,7 +176,7 @@ func newTUI(app *tview.Application, config *Config) *tui {
 
 	for _, table := range []*tview.Table{t.secrets, t.dests} {
 		table.SetSelectable(true, false).SetFixed(1, 0)
-		table.SetSelectedStyle(tcell.StyleDefault.Background(colorSelBg).Foreground(tcell.ColorWhite))
+		table.SetSelectedStyle(styleSelected)
 		table.SetBorder(true).SetBorderPadding(0, 0, 1, 1)
 		table.SetSelectionChangedFunc(func(int, int) { t.render() })
 		// A click into the inactive pane makes it the active one, then selects the row clicked
@@ -255,15 +276,12 @@ func (t *tui) ready(dest *Destination) (have, need int) {
 	return have, len(dest.Requires)
 }
 
-func cell(text string, color tcell.Color, linked, dimmed bool) *tview.TableCell {
-	c := tview.NewTableCell(text + "  ").SetTextColor(color)
+// cell is a cell of a table, in style, or muted when it isn't linked to the selection in the other pane
+func cell(text string, style tcell.Style, dimmed bool) *tview.TableCell {
 	if dimmed {
-		c.SetTextColor(colorMuted)
+		style = styleMuted
 	}
-	if linked {
-		c.SetBackgroundColor(colorLinkBg)
-	}
-	return c
+	return tview.NewTableCell(text + "  ").SetStyle(style)
 }
 
 func header(table *tview.Table, cols ...string) {
@@ -295,20 +313,20 @@ func (t *tui) render() {
 	for r, name := range t.names {
 		src, linked := t.config.Sources[name], linkedSecrets[name]
 		dimmed := t.focusDests && !linked
-		mark, nameColor := " ", colorFg
+		mark, nameStyle := " ", styleFg
 		if linked {
 			mark = "●"
 		}
 		if !src.editable() {
-			nameColor = colorDim
+			nameStyle = styleDim
 		}
 		state := t.srcState[name]
-		t.secrets.SetCell(r+1, 0, cell(mark, colorAccent, linked, dimmed))
-		t.secrets.SetCell(r+1, 1, cell(name, nameColor, linked, dimmed))
-		t.secrets.SetCell(r+1, 2, cell(src.kind(), colorDim, linked, dimmed))
-		t.secrets.SetCell(r+1, 3, cell(state, stateColor(state), linked, dimmed))
-		t.secrets.SetCell(r+1, 4, cell(t.tokens[name], colorDim, linked, dimmed).SetMaxWidth(12))
-		t.secrets.SetCell(r+1, 5, cell(t.groupsOf(name), colorDim, linked, dimmed))
+		t.secrets.SetCell(r+1, 0, cell(mark, styleFg.Foreground(colorAccent), dimmed))
+		t.secrets.SetCell(r+1, 1, cell(name, nameStyle, dimmed))
+		t.secrets.SetCell(r+1, 2, cell(src.kind(), styleDim, dimmed))
+		t.secrets.SetCell(r+1, 3, cell(state, stateStyle(state), dimmed))
+		t.secrets.SetCell(r+1, 4, cell(t.tokens[name], styleDim, dimmed).SetMaxWidth(12))
+		t.secrets.SetCell(r+1, 5, cell(t.groupsOf(name), styleDim, dimmed))
 	}
 	header(t.dests, "", "DESTINATION", "GROUP", "STATE", "READY")
 	for r, dest := range t.config.Destinations {
@@ -319,28 +337,28 @@ func (t *tui) render() {
 			mark = "●"
 		}
 		have, need := t.ready(dest)
-		readyColor := colorDim
+		readyStyle := styleDim
 		if len(t.fetchableGaps(dest)) > 0 {
-			readyColor = colorYellow
+			readyStyle = styleFg.Foreground(colorYellow)
 		}
 		state := t.destState[r]
-		t.dests.SetCell(r+1, 0, cell(mark, colorAccent, linked, dimmed))
-		t.dests.SetCell(r+1, 1, cell(dest.LogPrefix, colorFg, linked, dimmed))
-		t.dests.SetCell(r+1, 2, cell(dest.Group, colorDim, linked, dimmed))
-		t.dests.SetCell(r+1, 3, cell(state, stateColor(state), linked, dimmed))
-		t.dests.SetCell(r+1, 4, cell(fmt.Sprintf("%d of %d", have, need), readyColor, linked, dimmed))
+		t.dests.SetCell(r+1, 0, cell(mark, styleFg.Foreground(colorAccent), dimmed))
+		t.dests.SetCell(r+1, 1, cell(dest.LogPrefix, styleFg, dimmed))
+		t.dests.SetCell(r+1, 2, cell(dest.Group, styleDim, dimmed))
+		t.dests.SetCell(r+1, 3, cell(state, stateStyle(state), dimmed))
+		t.dests.SetCell(r+1, 4, cell(fmt.Sprintf("%d of %d", have, need), readyStyle, dimmed))
 	}
 
 	focusTitle := func(title string, focused bool, count int) string {
 		if focused {
-			return fmt.Sprintf(" [::b]%s[::-][#ffb454][%d][-] ", title, count)
+			return fmt.Sprintf(" [::b]%s[::-][olive][%d][-] ", title, count)
 		}
-		return fmt.Sprintf(" %s[#ffb454][%d][-] ", title, count)
+		return fmt.Sprintf(" %s[olive][%d][-] ", title, count)
 	}
 	t.secrets.SetTitle(focusTitle("secrets", !t.focusDests, len(t.names)))
 	t.dests.SetTitle(focusTitle("destinations", t.focusDests, len(t.config.Destinations)))
-	t.secrets.SetBorderColor(map[bool]tcell.Color{true: colorAccent, false: colorBorder}[!t.focusDests])
-	t.dests.SetBorderColor(map[bool]tcell.Color{true: colorAccent, false: colorBorder}[t.focusDests])
+	t.secrets.SetBorderColor(map[bool]tcell.Color{true: colorAccent, false: colorMuted}[!t.focusDests])
+	t.dests.SetBorderColor(map[bool]tcell.Color{true: colorAccent, false: colorMuted}[t.focusDests])
 	t.secrets.SetSelectable(!t.focusDests, false)
 	t.dests.SetSelectable(t.focusDests, false)
 
@@ -364,6 +382,9 @@ func (t *tui) renderHeader() {
 		if n == 0 {
 			return ""
 		}
+		if color == "dim" {
+			return fmt.Sprintf("[::d]%d %s[::-]  ", n, label)
+		}
 		return fmt.Sprintf("[%s]%d %s[-]  ", color, n, label)
 	}
 	// What the keys do in the focused pane: secrets are edited, destinations only run
@@ -375,16 +396,16 @@ func (t *tui) renderHeader() {
 	}
 	var cols [3]strings.Builder
 	for i, hint := range hints {
-		fmt.Fprintf(&cols[i/3], "[#59c2ff::b]<%s>[-::-] [#8a96a3]%s[-]\n", hint[0], hint[1])
+		fmt.Fprintf(&cols[i/3], "[navy::b]<%s>[-::-] [::d]%s[::-]\n", hint[0], hint[1])
 	}
 	lines := []string{
-		fmt.Sprintf("[#ffb454]Host:[-]          %s", t.host),
-		"[#ffb454]Secrets:[-]       " + part(count(srcStates, stateFetched)+count(srcStates, stateSet)+count(srcStates, stateEdited), "#91d076", "with value") +
-			part(count(srcStates, stateFailed), "#f07178", "failed") + part(count(srcStates, stateMissing), "#e6c446", "missing") + part(count(srcStates, stateWriteOnly), "#8a96a3", "write-only") +
-			part(count(srcStates, stateFetching), "#8a96a3", "fetching"),
-		"[#ffb454]Destinations:[-]  " + part(count(t.destState, stateStored), "#91d076", "stored") +
-			part(count(t.destState, stateFailed), "#f07178", "failed") + part(count(t.destState, stateWaiting), "#e6c446", "waiting") +
-			part(count(t.destState, stateNotRun), "#8a96a3", "not run"),
+		fmt.Sprintf("[olive]Host:[-]          %s", t.host),
+		"[olive]Secrets:[-]       " + part(count(srcStates, stateFetched)+count(srcStates, stateSet)+count(srcStates, stateEdited), "green", "with value") +
+			part(count(srcStates, stateFailed), "maroon", "failed") + part(count(srcStates, stateMissing), "olive", "missing") + part(count(srcStates, stateWriteOnly), "dim", "write-only") +
+			part(count(srcStates, stateFetching), "dim", "fetching"),
+		"[olive]Destinations:[-]  " + part(count(t.destState, stateStored), "green", "stored") +
+			part(count(t.destState, stateFailed), "maroon", "failed") + part(count(t.destState, stateWaiting), "olive", "waiting") +
+			part(count(t.destState, stateNotRun), "dim", "not run"),
 	}
 	var hintLines [3][]string
 	for c := range cols {
@@ -403,7 +424,7 @@ func (t *tui) renderHeader() {
 			}
 		}
 		if i == 0 {
-			sb.WriteString("[#59c2ff::b]setup-secrets[-::-]")
+			sb.WriteString("[navy::b]setup-secrets[-::-]")
 		}
 		sb.WriteString("\n")
 	}
@@ -431,7 +452,7 @@ func (t *tui) renderStatus(linkedDests map[int]bool) {
 				case t.config.Sources[name] != nil && t.config.Sources[name].Cmd == "":
 					writeOnly = append(writeOnly, name)
 				default:
-					missing = append(missing, fmt.Sprintf("[%s]%s[#8a96a3] (%s)", colorName(stateColor(t.srcState[name])), name, t.srcState[name]))
+					missing = append(missing, fmt.Sprintf("%s%s[-::d] (%s)", styleTag(stateStyle(t.srcState[name])), name, t.srcState[name]))
 				}
 			}
 			switch {
@@ -463,17 +484,12 @@ func (t *tui) renderStatus(linkedDests map[int]bool) {
 			status = fmt.Sprintf("Saving %s runs %s", name, dests)
 		}
 	}
-	t.status.SetText(" [#8a96a3]" + status + "[-]")
+	t.status.SetText(" [::d]" + status + "[::-]")
 	pane := "secrets"
 	if t.focusDests {
 		pane = "destinations"
 	}
-	t.crumbs.SetText(fmt.Sprintf("[#0f1419:#8a96a3:b] <%s> [-:-:-] [#0f1419:#ffb454:b] <%s> [-:-:-]", pane, tview.Escape(crumb)))
-}
-
-func colorName(c tcell.Color) string {
-	r, g, b := c.RGB()
-	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+	t.crumbs.SetText(fmt.Sprintf("[::rb] <%s> [::-] [olive::rb] <%s> [-::-]", pane, tview.Escape(crumb)))
 }
 
 func (t *tui) mainKeys(event *tcell.EventKey) *tcell.EventKey {
@@ -553,7 +569,7 @@ func (t *tui) showLog() {
 func (t *tui) describe() {
 	view := tview.NewTextView().SetDynamicColors(true)
 	view.SetBorder(true).SetBorderPadding(0, 0, 1, 1)
-	k := func(s string) string { return "[#59c2ff]" + s + "[-]" }
+	k := func(s string) string { return "[navy]" + s + "[-]" }
 	var sb strings.Builder
 	if t.focusDests {
 		i := t.selectedDest()
@@ -561,7 +577,7 @@ func (t *tui) describe() {
 			return
 		}
 		dest := t.config.Destinations[i]
-		view.SetTitle(" [::b]describe[::-][#8a96a3](" + tview.Escape(dest.LogPrefix) + ")[-] ")
+		view.SetTitle(" [::b]describe[::-][::d](" + tview.Escape(dest.LogPrefix) + ")[::-] ")
 		fmt.Fprintf(&sb, "%s  %s\n%s  %s\n%s  %s\n%s  %s\n\n%s\n", k("destination:"), tview.Escape(dest.LogPrefix), k("group:      "), dest.Group,
 			k("state:      "), t.destState[i], k("cmd:        "), tview.Escape(dest.Cmd), k("needs:"))
 		for _, list := range []struct {
@@ -569,8 +585,8 @@ func (t *tui) describe() {
 			names []string
 		}{{"requires", dest.Requires}, {"wants", dest.Wants}} {
 			for _, name := range list.names {
-				fmt.Fprintf(&sb, "  [%s]●[-] %-32s %-9s [%s]%s[-]\n", colorName(stateColor(t.srcState[name])), name, list.label,
-					colorName(stateColor(t.srcState[name])), t.srcState[name])
+				fmt.Fprintf(&sb, "  %s●[-::-] %-32s %-9s %s%s[-::-]\n", styleTag(stateStyle(t.srcState[name])), name, list.label,
+					styleTag(stateStyle(t.srcState[name])), t.srcState[name])
 			}
 		}
 	} else {
@@ -579,13 +595,13 @@ func (t *tui) describe() {
 			return
 		}
 		src := t.config.Sources[name]
-		view.SetTitle(" [::b]describe[::-][#8a96a3](" + name + ")[-] ")
-		value := "[#8a96a3]none[-]"
+		view.SetTitle(" [::b]describe[::-][::d](" + name + ")[::-] ")
+		value := "[::d]none[::-]"
 		t.mu.RLock()
 		if t.hasValue(name) {
-			value = fmt.Sprintf("[#8a96a3]%d characters[-]", len(*src.Value))
+			value = fmt.Sprintf("[::d]%d characters[::-]", len(*src.Value))
 			if src.editable() {
-				value = fmt.Sprintf("[#8a96a3]%d characters (e shows it)[-]", len(*src.Value))
+				value = fmt.Sprintf("[::d]%d characters (e shows it)[::-]", len(*src.Value))
 			}
 		}
 		t.mu.RUnlock()
@@ -600,8 +616,8 @@ func (t *tui) describe() {
 		fmt.Fprintf(&sb, "\n%s\n", k("destinations:"))
 		for _, i := range t.destsOf(name) {
 			dest := t.config.Destinations[i]
-			fmt.Fprintf(&sb, "  [%s]●[-] %-40s %-8s [%s]%s[-]\n", colorName(stateColor(t.destState[i])), tview.Escape(dest.LogPrefix), dest.Group,
-				colorName(stateColor(t.destState[i])), t.destState[i])
+			fmt.Fprintf(&sb, "  %s●[-::-] %-40s %-8s %s%s[-::-]\n", styleTag(stateStyle(t.destState[i])), tview.Escape(dest.LogPrefix), dest.Group,
+				styleTag(stateStyle(t.destState[i])), t.destState[i])
 		}
 	}
 	text := strings.TrimRight(sb.String(), "\n")
@@ -627,7 +643,7 @@ func (m *modalLayer) Draw(screen tcell.Screen) {
 	for y := range height {
 		for x := range width {
 			mainc, combc, style, _ := screen.GetContent(x, y)
-			screen.SetContent(x, y, mainc, combc, style.Foreground(colorMuted).Background(colorBg).Bold(false))
+			screen.SetContent(x, y, mainc, combc, style.Foreground(colorMuted).Background(tcell.ColorDefault).Bold(false).Reverse(false).Dim(true))
 		}
 	}
 	m.Primitive.Draw(screen)
@@ -662,7 +678,7 @@ func (t *tui) edit() {
 	}
 	src := t.config.Sources[name]
 	if !src.editable() {
-		t.status.SetText(fmt.Sprintf(" [#e6c446]%s is read-only: its command reads it from somewhere setup-secrets doesn't write to[-]", name))
+		t.status.SetText(fmt.Sprintf(" [olive]%s is read-only: its command reads it from somewhere setup-secrets doesn't write to[-]", name))
 		return
 	}
 	form := t.editForm(name)
@@ -684,8 +700,8 @@ func (t *tui) editForm(name string) *tview.Form {
 	}
 	t.mu.RUnlock()
 	form := tview.NewForm()
-	form.SetFieldBackgroundColor(colorSelBg).SetButtonBackgroundColor(colorBorder).SetLabelColor(colorKey)
-	form.SetBorder(true).SetBorderColor(colorAccent).SetTitle(" [::b]edit[::-][#8a96a3](" + name + ")[-] ")
+	form.SetFieldStyle(styleField).SetButtonStyle(styleField).SetButtonActivatedStyle(styleActive).SetLabelColor(colorKey)
+	form.SetBorder(true).SetBorderColor(colorAccent).SetTitle(" [::b]edit[::-][::d](" + name + ")[::-] ")
 	value := tview.NewInputField().SetLabel("Value").SetText(current).SetFieldWidth(44).SetMaskCharacter('•')
 	repeat := tview.NewInputField().SetLabel("Repeat").SetText(current).SetFieldWidth(44).SetMaskCharacter('•')
 	form.AddFormItem(value)
@@ -702,11 +718,11 @@ func (t *tui) editForm(name string) *tview.Form {
 	})
 	form.AddButton("Save & store", func() {
 		if manual && value.GetText() != repeat.GetText() {
-			t.status.SetText(" [#f07178]The values differ[-]")
+			t.status.SetText(" [maroon]The values differ[-]")
 			return
 		}
 		if value.GetText() == "" {
-			t.status.SetText(" [#f07178]An empty value isn't stored[-]")
+			t.status.SetText(" [maroon]An empty value isn't stored[-]")
 			return
 		}
 		text := value.GetText()
@@ -924,29 +940,29 @@ func (t *tui) loadOrphans() {
 
 func (t *tui) showOrphans(orphans []Orphan) {
 	table := tview.NewTable().SetSelectable(true, false).SetFixed(1, 0)
-	table.SetSelectedStyle(tcell.StyleDefault.Background(colorSelBg).Foreground(tcell.ColorWhite))
+	table.SetSelectedStyle(styleSelected)
 	table.SetBorder(true).SetBorderColor(colorAccent).SetBorderPadding(0, 0, 1, 1).
-		SetTitle(fmt.Sprintf(" [::b]orphans[::-][#8a96a3](outputs no destination declares)[-][#ffb454][%d][-] ", len(orphans)))
+		SetTitle(fmt.Sprintf(" [::b]orphans[::-][::d](outputs no destination declares)[::-][olive][%d][-] ", len(orphans)))
 	header(table, "OUTPUT", "WRITTEN BY", "WRITTEN", "STATE")
 	for r, orphan := range orphans {
-		state, color := "present", colorFg
+		state, style := "present", styleFg
 		switch {
 		case orphan.Err != nil:
-			state, color = "can't check: "+orphan.Err.Error(), colorRed
+			state, style = "can't check: "+orphan.Err.Error(), styleFg.Foreground(colorRed)
 		case !orphan.Exists:
-			state, color = "already gone", colorDim
+			state, style = "already gone", styleDim
 		}
-		table.SetCell(r+1, 0, cell(orphan.Output, colorFg, false, false))
-		table.SetCell(r+1, 1, cell(orphan.WrittenBy, colorDim, false, false))
-		table.SetCell(r+1, 2, cell(orphan.At.Local().Format("2006-01-02 15:04"), colorDim, false, false))
-		table.SetCell(r+1, 3, cell(state, color, false, false))
+		table.SetCell(r+1, 0, cell(orphan.Output, styleFg, false))
+		table.SetCell(r+1, 1, cell(orphan.WrittenBy, styleDim, false))
+		table.SetCell(r+1, 2, cell(orphan.At.Local().Format("2006-01-02 15:04"), styleDim, false))
+		table.SetCell(r+1, 3, cell(state, style, false))
 	}
 	if len(orphans) == 0 {
-		table.SetCell(1, 0, cell("Every output setup-secrets wrote is still declared.", colorDim, false, false).SetSelectable(false))
+		table.SetCell(1, 0, cell("Every output setup-secrets wrote is still declared.", styleDim, false).SetSelectable(false))
 	}
 	table.Select(1, 0)
 	hint := tview.NewTextView().SetDynamicColors(true).
-		SetText(" [#8a96a3]d deletes the selected output, esc goes back[-]")
+		SetText(" [::d]d deletes the selected output, esc goes back[::-]")
 	page := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(table, 0, 1, true).AddItem(hint, 1, 0, false)
 	table.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch {
@@ -971,7 +987,8 @@ func (t *tui) confirmDelete(output string) {
 	modal := tview.NewModal().
 		SetText("Delete " + output + "?\n\nThere is no undo. A destination declaring it again later gets a new value only if its source can make one.").
 		AddButtons([]string{"Cancel", "Delete"})
-	modal.SetBackgroundColor(colorBorder).SetBorderColor(colorRed).SetTitle(" [::b]delete[::-] ")
+	modal.SetButtonStyle(styleField).SetButtonActivatedStyle(styleActive)
+	modal.SetBackgroundColor(tcell.ColorDefault).SetBorderColor(colorRed).SetTitle(" [::b]delete[::-] ")
 	modal.SetDoneFunc(func(_ int, label string) {
 		t.pages.RemovePage("delete")
 		if label != "Delete" {
