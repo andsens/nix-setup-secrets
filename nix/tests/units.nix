@@ -84,6 +84,8 @@ pkgs.testers.runNixOSTest {
       ];
     };
   testScript = ''
+    from datetime import timedelta
+
     def ts(unit, prop):
         return int(machine.succeed(f"systemctl show -P {prop} {unit}").strip())
 
@@ -97,7 +99,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("test -s /run/host-secret")
         runs = journal("setup-secrets@host").count("Host file: Storing\n")
         assert runs == 1, f"the host group ran {runs} times at boot"
-        machine.wait_for_file("/run/cluster-secret", timeout=60)
+        machine.wait_for_file("/run/cluster-secret", timeout=timedelta(seconds=60))
         assert ts("setup-secrets@cluster", "ExecMainStartTimestampMonotonic") > ts("stand-in", "ActiveEnterTimestampMonotonic")
         machine.succeed("systemctl is-active setup-secrets@cluster")
         machine.succeed("grep -q '\"file:/var/lib/stable\"' /var/lib/setup-secrets/state.json")
@@ -123,7 +125,7 @@ pkgs.testers.runNixOSTest {
     with subtest("restarting the stand-in runs the cluster group again, stopping it stops the group"):
         cluster = machine.succeed("cat /run/cluster-secret")
         machine.succeed("systemctl restart stand-in")
-        machine.wait_until_succeeds(f"test \"$(cat /run/cluster-secret)\" != '{cluster}'", timeout=30)
+        machine.wait_until_succeeds(f"test \"$(cat /run/cluster-secret)\" != '{cluster}'", timeout=timedelta(seconds=30))
         machine.succeed("systemctl stop stand-in")
         machine.fail("systemctl is-active setup-secrets@cluster")
 
