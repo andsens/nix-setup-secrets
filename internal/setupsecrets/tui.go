@@ -22,12 +22,13 @@ var (
 	colorYellow = tcell.ColorOlive
 	colorRed    = tcell.ColorMaroon
 	colorCyan   = tcell.ColorTeal
-	// What a modal greys out behind it, and the rows not linked to the selection
-	colorMuted = tcell.ColorGray
 
-	styleFg       = tcell.StyleDefault
-	styleDim      = tcell.StyleDefault.Dim(true)
-	styleMuted    = tcell.StyleDefault.Foreground(colorMuted).Dim(true)
+	styleFg  = tcell.StyleDefault
+	styleDim = tcell.StyleDefault.Dim(true)
+	// What a modal greys out behind it, the rows not linked to the selection and the border of the inactive pane: faint
+	// in the default foreground, as no ANSI colour is grey on every theme. Bright black is the background on Solarized
+	// Dark, and hides what it draws
+	styleMuted    = tcell.StyleDefault.Dim(true)
 	styleSelected = tcell.StyleDefault.Reverse(true)
 	// Input fields and buttons, and the button with the focus: form items only take a foreground and a background
 	styleField  = tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(tcell.ColorSilver)
@@ -126,7 +127,7 @@ func newTUI(app *tview.Application, config *Config) *tui {
 	tview.Styles.PrimitiveBackgroundColor = tcell.ColorDefault
 	tview.Styles.ContrastBackgroundColor = tcell.ColorSilver
 	tview.Styles.MoreContrastBackgroundColor = tcell.ColorSilver
-	tview.Styles.BorderColor = colorMuted
+	tview.Styles.BorderColor = tcell.ColorDefault
 	tview.Styles.TitleColor = colorAccent
 	tview.Styles.PrimaryTextColor = colorFg
 	tview.Styles.SecondaryTextColor = colorKey
@@ -357,8 +358,9 @@ func (t *tui) render() {
 	}
 	t.secrets.SetTitle(focusTitle("secrets", !t.focusDests, len(t.names)))
 	t.dests.SetTitle(focusTitle("destinations", t.focusDests, len(t.config.Destinations)))
-	t.secrets.SetBorderColor(map[bool]tcell.Color{true: colorAccent, false: colorMuted}[!t.focusDests])
-	t.dests.SetBorderColor(map[bool]tcell.Color{true: colorAccent, false: colorMuted}[t.focusDests])
+	borderStyle := map[bool]tcell.Style{true: styleFg.Foreground(colorAccent), false: styleMuted}
+	t.secrets.SetBorderStyle(borderStyle[!t.focusDests])
+	t.dests.SetBorderStyle(borderStyle[t.focusDests])
 	t.secrets.SetSelectable(!t.focusDests, false)
 	t.dests.SetSelectable(t.focusDests, false)
 
@@ -643,7 +645,7 @@ func (m *modalLayer) Draw(screen tcell.Screen) {
 	for y := range height {
 		for x := range width {
 			mainc, combc, style, _ := screen.GetContent(x, y)
-			screen.SetContent(x, y, mainc, combc, style.Foreground(colorMuted).Background(tcell.ColorDefault).Bold(false).Reverse(false).Dim(true))
+			screen.SetContent(x, y, mainc, combc, style.Foreground(tcell.ColorDefault).Background(tcell.ColorDefault).Bold(false).Reverse(false).Dim(true))
 		}
 	}
 	m.Primitive.Draw(screen)

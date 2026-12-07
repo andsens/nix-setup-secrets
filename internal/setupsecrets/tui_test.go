@@ -110,8 +110,8 @@ func TestModalTakesTheMouse(t *testing.T) {
 	}
 	// What's behind the modal is drawn muted
 	_, _, style, _ := sim.GetContent(x+6, y+2)
-	if fg, _, _ := style.Decompose(); fg != colorMuted {
-		t.Errorf("the background isn't dimmed: %v", fg)
+	if style != styleMuted {
+		t.Errorf("the background isn't dimmed: %v", style)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestModalDimsEveryRow(t *testing.T) {
 	for row := 1; row <= 3; row++ {
 		for dx := 4; dx < 12; dx++ {
 			mainc, _, style, _ := sim.GetContent(x+dx, y+1+row)
-			if fg, _, _ := style.Decompose(); mainc != ' ' && fg != colorMuted {
+			if fg, _, _ := style.Decompose(); mainc != ' ' && style != styleMuted {
 				t.Errorf("row %d, column %d (%q) isn't dimmed: %v", row, dx, mainc, fg)
 			}
 		}
