@@ -68,6 +68,43 @@ func TestTUISave(t *testing.T) {
 	}
 }
 
+// The edit form of a write-only secret, typed into key by key: what reaches the destination is what was typed twice
+func TestEditFormStoresWhatWasTyped(t *testing.T) {
+	dir := t.TempDir()
+	config := testConfig(t, `{
+		"sources": {"PW": {}},
+		"destinations": [{"logPrefix": "pw", "requires": ["PW"], "cmd": "printf %s \"$PW\" >`+dir+`/pw"}]}`)
+	ui := syncTUI(config)
+	ui.fetchAll()
+	stored := func() string {
+		got, _ := os.ReadFile(filepath.Join(dir, "pw"))
+		return string(got)
+	}
+	fill := func(value, repeat string) {
+		form := ui.editForm("PW")
+		for i, text := range []string{value, repeat} {
+			field := form.GetFormItem(i).(*tview.InputField)
+			for _, r := range text {
+				field.InputHandler()(tcell.NewEventKey(tcell.KeyRune, r, 0), func(tview.Primitive) {})
+			}
+		}
+		form.GetButton(0).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, 0), func(tview.Primitive) {})
+	}
+
+	fill("hunter2 ø", "hunter2 o")
+	if stored() != "" || !strings.Contains(ui.status.GetText(true), "The values differ") {
+		t.Errorf("differing values stored %q, status %q", stored(), ui.status.GetText(true))
+	}
+	fill("", "")
+	if stored() != "" || !strings.Contains(ui.status.GetText(true), "An empty value isn't stored") {
+		t.Errorf("an empty value stored %q, status %q", stored(), ui.status.GetText(true))
+	}
+	fill("hunter2 ø", "hunter2 ø")
+	if stored() != "hunter2 ø" {
+		t.Errorf("stored %q", stored())
+	}
+}
+
 func TestModalTakesTheMouse(t *testing.T) {
 	config := testConfig(t, `{
 		"sources": {"A": {}, "B": {}, "C": {}, "D": {}},
