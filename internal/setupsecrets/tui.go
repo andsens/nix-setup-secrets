@@ -97,6 +97,12 @@ func (src *Source) kind() string {
 
 func (src *Source) editable() bool { return src.kind() != "extracted" }
 
+// change is a secret that got a new value which a destination needing it hasn't stored since
+type change struct {
+	name string
+	dest int
+}
+
 type tui struct {
 	host   string
 	app    *tview.Application
@@ -108,6 +114,11 @@ type tui struct {
 	// The tokens of the same commands, by secret name, and why the dry run would run a destination, by index
 	tokens  map[string]string
 	reasons map[int]string
+	// What quitting would lose: the changes no destination stored yet, the saves still in the queue, by secret name,
+	// and the name of the secret whose open edit form holds text that wasn't saved
+	unstored map[change]bool
+	saving   map[string]int
+	typed    func() string
 
 	pages          *tview.Pages
 	header         *tview.TextView
@@ -149,6 +160,8 @@ func newTUI(app *tview.Application, config *Config) *tui {
 		destState: make([]string, len(config.Destinations)),
 		tokens:    map[string]string{},
 		reasons:   map[int]string{},
+		unstored:  map[change]bool{},
+		saving:    map[string]int{},
 		header:    tview.NewTextView().SetDynamicColors(true),
 		secrets:   tview.NewTable(),
 		dests:     tview.NewTable(),
@@ -210,6 +223,14 @@ func newTUI(app *tview.Application, config *Config) *tui {
 		AddItem(t.crumbs, 1, 0, false)
 	t.pages = tview.NewPages().AddPage("main", main, true, true)
 	main.SetInputCapture(t.mainKeys)
+	// tview stops on ctrl-c by itself, whatever would be lost
+	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyCtrlC {
+			t.quit()
+			return nil
+		}
+		return event
+	})
 	t.secrets.Select(1, 0)
 	t.dests.Select(1, 0)
 	t.render()
@@ -390,11 +411,11 @@ func (t *tui) renderHeader() {
 		return fmt.Sprintf("[%s]%d %s[-]  ", color, n, label)
 	}
 	// What the keys do in the focused pane: secrets are edited, destinations only run
-	hints := [][2]string{{"tab", "Destinations"}, {"e", "Edit value"}, {"r", "Retry"}, {"enter", "Describe"}, {"n", "Dry run"},
-		{"o", "Orphans"}, {"l", "Log"}, {"q", "Quit"}}
+	hints := [][2]string{{"tab", "Destinations"}, {"e", "Edit value"}, {"r", "Retry"}, {"R", "Run changed"}, {"enter", "Describe"},
+		{"n", "Dry run"}, {"o", "Orphans"}, {"l", "Log"}, {"q", "Quit"}}
 	if t.focusDests {
-		hints = [][2]string{{"tab", "Secrets"}, {"r", "Run"}, {"enter", "Describe"}, {"n", "Dry run"}, {"o", "Orphans"},
-			{"l", "Log"}, {"q", "Quit"}}
+		hints = [][2]string{{"tab", "Secrets"}, {"r", "Run"}, {"R", "Run changed"}, {"enter", "Describe"}, {"n", "Dry run"},
+			{"o", "Orphans"}, {"l", "Log"}, {"q", "Quit"}}
 	}
 	var cols [3]strings.Builder
 	for i, hint := range hints {
@@ -508,6 +529,9 @@ func (t *tui) mainKeys(event *tcell.EventKey) *tcell.EventKey {
 	case event.Rune() == 'r':
 		t.retry()
 		return nil
+	case event.Rune() == 'R':
+		t.do(t.runChanged)
+		return nil
 	case event.Rune() == 'n':
 		t.do(t.dryRun)
 		return nil
@@ -518,7 +542,7 @@ func (t *tui) mainKeys(event *tcell.EventKey) *tcell.EventKey {
 		t.showLog()
 		return nil
 	case event.Rune() == 'q':
-		t.app.Stop()
+		t.quit()
 		return nil
 	}
 	return event
@@ -560,6 +584,38 @@ func escCloses(t *tui, name string) func(*tcell.EventKey) *tcell.EventKey {
 		}
 		return event
 	}
+}
+
+// quit stops the TUI. When that would lose something it asks first; asked again while it asks, it stops
+func (t *tui) quit() {
+	lost := t.unsaved()
+	if len(lost) == 0 || t.pages.HasPage("quit") {
+		t.app.Stop()
+		return
+	}
+	focus := t.app.GetFocus()
+	stay := func() {
+		t.pages.RemovePage("quit")
+		t.app.SetFocus(focus)
+	}
+	lines := []string{"Quitting now loses:", ""}
+	width := tview.TaggedStringWidth(lines[0])
+	for _, line := range lost {
+		width = min(max(width, tview.TaggedStringWidth(tview.Escape(line))), 145)
+	}
+	for _, line := range lost {
+		lines = append(lines, tview.WordWrap(tview.Escape(line), width)...)
+	}
+	form := tview.NewForm()
+	form.SetButtonStyle(styleField).SetButtonActivatedStyle(styleActive)
+	form.SetBorder(true).SetBorderColor(colorRed).SetTitle(" [::b]unsaved[::-] ")
+	form.AddTextView("", strings.Join(lines, "\n"), width, len(lines), true, false)
+	form.AddButton("Stay", stay).AddButton("Quit", t.app.Stop)
+	form.SetCancelFunc(stay)
+	form.SetFocus(1)
+	// The form keeps a column between the labels and the fields, with no label too
+	t.page("quit", &modalLayer{centered(form, width+5, len(lines)+6)}, true)
+	t.app.SetFocus(form)
 }
 
 func (t *tui) showLog() {
@@ -710,6 +766,12 @@ func (t *tui) editForm(name string) *tview.Form {
 	if manual {
 		form.AddFormItem(repeat)
 	}
+	t.typed = func() string {
+		if value.GetText() != current || manual && repeat.GetText() != current {
+			return name
+		}
+		return ""
+	}
 	form.AddCheckbox("Show", false, func(show bool) {
 		mask := '•'
 		if show {
@@ -729,7 +791,11 @@ func (t *tui) editForm(name string) *tview.Form {
 		}
 		text := value.GetText()
 		t.closePage("edit")
-		t.do(func() { t.save(name, text) })
+		t.saving[name]++
+		t.do(func() {
+			t.save(name, text)
+			t.queue(func() { t.saving[name]-- })
+		})
 	})
 	form.AddButton("Cancel", func() { t.closePage("edit") })
 	form.SetCancelFunc(func() { t.closePage("edit") })
@@ -743,6 +809,36 @@ func (t *tui) setSrc(name, state string) {
 
 func (t *tui) setDest(i int, state string) {
 	t.queue(func() { t.destState[i] = state; t.render() })
+}
+
+// touch notes that the secret changed, from a job: none of its destinations has stored the new value
+func (t *tui) touch(name string) {
+	t.queue(func() {
+		for _, i := range t.destsOf(name) {
+			t.unstored[change{name, i}] = true
+		}
+	})
+}
+
+// unsaved lists what quitting now would lose, a line each: text in the edit form that wasn't saved, and the secrets
+// with a new value that a destination hasn't stored, for a save still in the queue every destination of the secret
+func (t *tui) unsaved() []string {
+	var lines []string
+	if t.pages.HasPage("edit") && t.typed() != "" {
+		lines = append(lines, t.typed()+": typed in the edit form, not saved")
+	}
+	for _, name := range t.names {
+		var dests []string
+		for _, i := range t.destsOf(name) {
+			if t.saving[name] > 0 || t.unstored[change{name, i}] {
+				dests = append(dests, fmt.Sprintf("%s (%s)", t.config.Destinations[i].LogPrefix, t.destState[i]))
+			}
+		}
+		if len(dests) > 0 {
+			lines = append(lines, name+": not stored by "+strings.Join(dests, ", "))
+		}
+	}
+	return lines
 }
 
 func (t *tui) fetchOne(name string) {
@@ -759,11 +855,15 @@ func (t *tui) fetchOne(name string) {
 	t.setSrc(name, stateFetching)
 	value, err := src.fetchValue(t.logs, name)
 	t.mu.Lock()
+	changed := err == nil && src.Value != nil && *src.Value != value
 	src.failed = err != nil
 	if err == nil {
 		src.Value = &value
 	}
 	t.mu.Unlock()
+	if changed {
+		t.touch(name)
+	}
 	switch {
 	case err != nil:
 		t.setSrc(name, stateFailed)
@@ -816,7 +916,11 @@ func (t *tui) storeDest(i int) {
 	}
 	switch result {
 	case storeDone:
-		t.setDest(i, stateStored)
+		t.queue(func() {
+			maps.DeleteFunc(t.unstored, func(c change, _ bool) bool { return c.dest == i })
+			t.destState[i] = stateStored
+			t.render()
+		})
 		if err := t.config.record(t.logs, []*Destination{dest}); err != nil {
 			fmt.Fprintf(t.logs, "Recording the state failed: %s\n", err)
 		}
@@ -846,13 +950,13 @@ func (t *tui) fetchableGaps(dest *Destination) []string {
 	return gaps
 }
 
-// fetchAgain fetches the secrets with a command that the destinations need, but the one just saved
-func (t *tui) fetchAgain(dests []int, except string) {
+// fetchAgain fetches the secrets with a command that the destinations need, but those whose value is to stay
+func (t *tui) fetchAgain(dests []int, except ...string) {
 	var names []string
 	for _, i := range dests {
 		dest := t.config.Destinations[i]
 		for _, name := range append(slices.Clone(dest.Requires), dest.Wants...) {
-			if name != except && t.config.Sources[name] != nil && t.config.Sources[name].Cmd != "" && !slices.Contains(names, name) {
+			if !slices.Contains(except, name) && t.config.Sources[name] != nil && t.config.Sources[name].Cmd != "" && !slices.Contains(names, name) {
 				names = append(names, name)
 			}
 		}
@@ -867,9 +971,13 @@ func (t *tui) fetchAgain(dests []int, except string) {
 func (t *tui) save(name, value string) {
 	src := t.config.Sources[name]
 	t.mu.Lock()
+	changed := src.Value == nil || *src.Value != value
 	src.Value = &value
 	src.failed = false
 	t.mu.Unlock()
+	if changed {
+		t.touch(name)
+	}
 	state := stateEdited
 	if src.kind() == "manual" {
 		state = stateSet
@@ -890,7 +998,7 @@ func (t *tui) retry() {
 			return
 		}
 		t.do(func() {
-			t.fetchAgain([]int{i}, "")
+			t.fetchAgain([]int{i})
 			t.storeDest(i)
 		})
 		return
@@ -907,6 +1015,46 @@ func (t *tui) retry() {
 			t.storeDest(i)
 		}
 	})
+}
+
+// runChanged runs the destinations that the dry run would run, and those that haven't stored a change made here.
+// Such a change is stored as it is: a fetch would put the value from before in its place
+func (t *tui) runChanged() {
+	state, err := readState(t.config.statePath)
+	if err != nil {
+		fmt.Fprintf(t.logs, "Reading the state failed: %s\n", err)
+		return
+	}
+	reasons := t.config.planRun(t.logs, state)
+	var keep []string
+	t.queue(func() {
+		for _, name := range t.names {
+			for _, i := range t.destsOf(name) {
+				if !t.unstored[change{name, i}] {
+					continue
+				}
+				keep = append(keep, name)
+				if dest := t.config.Destinations[i]; reasons[dest] == "" {
+					reasons[dest] = name + " changed here"
+				}
+			}
+		}
+	})
+	var dests []int
+	for i, dest := range t.config.Destinations {
+		if reason, runs := reasons[dest]; runs {
+			fmt.Fprintf(t.logs, "%s: Runs, %s\n", dest.LogPrefix, reason)
+			dests = append(dests, i)
+		}
+	}
+	if len(dests) == 0 {
+		t.queue(func() { t.status.SetText(" [::d]Nothing changed since the destinations last stored[::-]") })
+		return
+	}
+	t.fetchAgain(dests, keep...)
+	for _, i := range dests {
+		t.storeDest(i)
+	}
 }
 
 // dryRun marks the destinations that setup-secrets --auto --changed-only would run, and why

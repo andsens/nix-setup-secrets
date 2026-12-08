@@ -120,6 +120,12 @@ run.
 
 ![Editing INWX_PASSWORD, which is read back from a Kubernetes Secret](docs/screenshots/edit.png)
 
+A value you saved stays in the TUI until a destination stores it. When a
+destination fails or waits for another secret, `R` runs it again with that
+value, along with every destination a `--changed-only` run would run.
+Quitting asks first when it would lose such a value, or text left in the
+edit form.
+
 A secret without a `cmd` shows as `write-only`: its value only exists where
 its destination wrote it, so the TUI can't show it, only set a new one. A
 destination that only lacks such secrets is `untouched`: it keeps what it
@@ -132,11 +138,12 @@ stored before.
 | `tab`   | Switch between the secrets and the destinations (or click the other pane) |
 | `e`     | Edit the selected secret, and store it                              |
 | `r`     | Fetch the selected secret again and run the destinations that need it, or run the selected destination |
+| `R`     | Run what changed: the destinations `--changed-only` would run, and those that haven't stored a value saved or fetched here |
 | `enter` | Describe the selection in a modal: commands, `storedIn`, what it is linked to (or double-click it) |
 | `n`     | Dry run: mark each destination as one `--changed-only` would run or skip, with the reason |
 | `o`     | The orphans: outputs no destination declares any more; `d` deletes one |
 | `l`     | The log of everything fetched and stored                            |
-| `q`     | Quit (or close the log or description)                              |
+| `q`     | Quit, like `ctrl-c` (or close the log or description)               |
 
 Values are masked unless you tick "Show" while editing.
 
